@@ -1,0 +1,9 @@
+dist/
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.tmp
+*.log
+CorelExplorer-*.zip
