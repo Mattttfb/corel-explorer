@@ -29,6 +29,14 @@ namespace CorelExplorer.UI
                 typeof(VirtualizedBrowserView),
                 new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.Inherits));
 
+        // FrameworkElementFactory.SetValue rejects Visual-derived values directly; WeakReference is non-Visual and works pre-attach.
+        public static readonly DependencyProperty HostRefProperty =
+            DependencyProperty.RegisterAttached(
+                "HostRef",
+                typeof(WeakReference),
+                typeof(VirtualizedBrowserView),
+                new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.Inherits));
+
         private readonly ThumbnailService _thumbService;
         private readonly ListBox _listBox;
         private readonly DataTemplate _gridRowTemplate;
@@ -95,11 +103,19 @@ namespace CorelExplorer.UI
                 }
             };
 
+            WeakReference hostRef = new WeakReference(this);
+
             _gridRowTemplate = new DataTemplate(typeof(GridRowSlice));
-            _gridRowTemplate.VisualTree = new FrameworkElementFactory(typeof(RecycledGridRow));
+            FrameworkElementFactory gridFactory = new FrameworkElementFactory(typeof(RecycledGridRow));
+            gridFactory.SetValue(HostRefProperty, hostRef);
+            _gridRowTemplate.VisualTree = gridFactory;
+            _gridRowTemplate.Seal();
 
             _listRowTemplate = new DataTemplate(typeof(FileEntry));
-            _listRowTemplate.VisualTree = new FrameworkElementFactory(typeof(RecycledListRow));
+            FrameworkElementFactory listFactory = new FrameworkElementFactory(typeof(RecycledListRow));
+            listFactory.SetValue(HostRefProperty, hostRef);
+            _listRowTemplate.VisualTree = listFactory;
+            _listRowTemplate.Seal();
 
             _listBox.ItemTemplate = _gridRowTemplate;
             Children.Add(_listBox);
@@ -240,6 +256,69 @@ namespace CorelExplorer.UI
             _listBox.ItemsSource = slices;
         }
 
+        internal static VirtualizedBrowserView FindHost(DependencyObject element)
+        {
+            if (element == null) return null;
+
+            WeakReference wr = element.GetValue(HostRefProperty) as WeakReference;
+            if (wr != null)
+            {
+                VirtualizedBrowserView fromRef = wr.Target as VirtualizedBrowserView;
+                if (fromRef != null) return fromRef;
+            }
+
+            VirtualizedBrowserView direct = element.GetValue(BrowserHostProperty) as VirtualizedBrowserView;
+            if (direct != null) return direct;
+
+            DependencyObject current = element;
+            while (current != null)
+            {
+                VirtualizedBrowserView found = current as VirtualizedBrowserView;
+                if (found != null) return found;
+
+                DependencyObject parent = null;
+                try { parent = VisualTreeHelper.GetParent(current); } catch { }
+                if (parent == null)
+                {
+                    try { parent = LogicalTreeHelper.GetParent(current); } catch { }
+                }
+                current = parent;
+            }
+            return null;
+        }
+
+        internal void VerifyDetachedTemplateHostResolution(FileEntry folderEntry)
+        {
+            DependencyObject listVisual = _listRowTemplate.LoadContent();
+            RecycledListRow listRow = listVisual as RecycledListRow;
+            if (listRow == null)
+            {
+                throw new InvalidOperationException("ListRowTemplate did not produce RecycledListRow.");
+            }
+            listRow.DataContext = folderEntry;
+            if (!ReferenceEquals(FindHost(listRow), this))
+            {
+                throw new InvalidOperationException("Detached RecycledListRow failed to resolve BrowserHost.");
+            }
+
+            DependencyObject gridVisual = _gridRowTemplate.LoadContent();
+            RecycledGridRow gridRow = gridVisual as RecycledGridRow;
+            if (gridRow == null)
+            {
+                throw new InvalidOperationException("GridRowTemplate did not produce RecycledGridRow.");
+            }
+            gridRow.DataContext = new GridRowSlice
+            {
+                Items = new[] { folderEntry },
+                TileSize = 104,
+                IsHistoryMode = false
+            };
+            if (!ReferenceEquals(FindHost(gridRow), this))
+            {
+                throw new InvalidOperationException("Detached RecycledGridRow failed to resolve BrowserHost.");
+            }
+        }
+
         internal void NotifyItemClicked(FileEntry entry, MouseButtonEventArgs e)
         {
             Action<FileEntry, MouseButtonEventArgs> h = ItemClicked;
@@ -301,11 +380,25 @@ namespace CorelExplorer.UI
             Orientation = Orientation.Horizontal;
             HorizontalAlignment = HorizontalAlignment.Left;
             DataContextChanged += OnRowDataContextChanged;
+            Loaded += (s, e) => EnsureHostAndRefresh();
         }
 
         private void OnRowDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
         {
-            GridRowSlice slice = e.NewValue as GridRowSlice;
+            BindSlice(e.NewValue as GridRowSlice);
+        }
+
+        private void EnsureHostAndRefresh()
+        {
+            GridRowSlice slice = DataContext as GridRowSlice;
+            if (slice != null)
+            {
+                BindSlice(slice);
+            }
+        }
+
+        private void BindSlice(GridRowSlice slice)
+        {
             if (slice == null || slice.Items == null)
             {
                 for (int i = 0; i < _cardPool.Count; i++)
@@ -316,7 +409,7 @@ namespace CorelExplorer.UI
                 return;
             }
 
-            VirtualizedBrowserView host = GetValue(VirtualizedBrowserView.BrowserHostProperty) as VirtualizedBrowserView;
+            VirtualizedBrowserView host = VirtualizedBrowserView.FindHost(this);
             int needed = slice.Items.Length;
 
             while (_cardPool.Count < needed)
@@ -476,38 +569,50 @@ namespace CorelExplorer.UI
 
             MouseEnter += (s, e) => UpdateVisualState(true);
             MouseLeave += (s, e) => UpdateVisualState(false);
+            Loaded += (s, e) =>
+            {
+                VirtualizedBrowserView host = ResolveHost();
+                if (_entry != null && !_entry.IsDirectory && _entry.ExistsOnDisk && _entry.Thumbnail == null && host != null)
+                {
+                    host.RequestThumbnailForEntry(_entry);
+                }
+            };
 
             MouseLeftButtonDown += (s, e) =>
             {
-                if (_entry == null || _host == null) return;
+                VirtualizedBrowserView host = ResolveHost();
+                if (_entry == null || host == null) return;
                 _mouseDown = true;
                 _dragStart = e.GetPosition(null);
 
-                if (e.ClickCount == 2)
+                if (e.ClickCount >= 2)
                 {
                     _mouseDown = false;
                     e.Handled = true;
-                    _host.NotifyItemDoubleClicked(_entry);
+                    host.NotifyItemDoubleClicked(_entry);
                     return;
                 }
-                _host.NotifyItemClicked(_entry, e);
+                e.Handled = true;
+                host.NotifyItemClicked(_entry, e);
             };
 
             MouseLeftButtonUp += (s, e) => { _mouseDown = false; };
 
             MouseRightButtonDown += (s, e) =>
             {
-                if (_entry == null || _host == null) return;
+                VirtualizedBrowserView host = ResolveHost();
+                if (_entry == null || host == null) return;
                 if (!_entry.IsSelected)
                 {
-                    _host.NotifyItemClicked(_entry, e);
+                    host.NotifyItemClicked(_entry, e);
                 }
             };
 
             MouseRightButtonUp += (s, e) =>
             {
-                if (_entry == null || _host == null) return;
-                ContextMenu cm = _host.CreateContextMenu(_entry);
+                VirtualizedBrowserView host = ResolveHost();
+                if (_entry == null || host == null) return;
+                ContextMenu cm = host.CreateContextMenu(_entry);
                 if (cm != null)
                 {
                     cm.PlacementTarget = this;
@@ -518,17 +623,27 @@ namespace CorelExplorer.UI
 
             MouseMove += (s, e) =>
             {
-                if (_mouseDown && e.LeftButton == MouseButtonState.Pressed && _entry != null && _host != null)
+                VirtualizedBrowserView host = ResolveHost();
+                if (_mouseDown && e.LeftButton == MouseButtonState.Pressed && _entry != null && host != null)
                 {
                     Point cur = e.GetPosition(null);
                     if (Math.Abs(cur.X - _dragStart.X) > SystemParameters.MinimumHorizontalDragDistance ||
                         Math.Abs(cur.Y - _dragStart.Y) > SystemParameters.MinimumVerticalDragDistance)
                     {
                         _mouseDown = false;
-                        _host.NotifyItemDragStarted(_entry);
+                        host.NotifyItemDragStarted(_entry);
                     }
                 }
             };
+        }
+
+        private VirtualizedBrowserView ResolveHost()
+        {
+            if (_host == null)
+            {
+                _host = VirtualizedBrowserView.FindHost(this);
+            }
+            return _host;
         }
 
         public void Bind(FileEntry entry, double tileSize, bool isHistoryMode, VirtualizedBrowserView host)
@@ -773,38 +888,54 @@ namespace CorelExplorer.UI
 
             MouseEnter += (s, e) => UpdateVisualState(true);
             MouseLeave += (s, e) => UpdateVisualState(false);
+            Loaded += (s, e) =>
+            {
+                VirtualizedBrowserView host = ResolveHost();
+                if (_entry != null && host != null)
+                {
+                    ApplyHistoryDirectoryUi(host.IsHistoryMode);
+                    if (!_entry.IsDirectory && _entry.ExistsOnDisk && _entry.Thumbnail == null)
+                    {
+                        host.RequestThumbnailForEntry(_entry);
+                    }
+                }
+            };
 
             MouseLeftButtonDown += (s, e) =>
             {
-                if (_entry == null || _host == null) return;
+                VirtualizedBrowserView host = ResolveHost();
+                if (_entry == null || host == null) return;
                 _mouseDown = true;
                 _dragStart = e.GetPosition(null);
 
-                if (e.ClickCount == 2)
+                if (e.ClickCount >= 2)
                 {
                     _mouseDown = false;
                     e.Handled = true;
-                    _host.NotifyItemDoubleClicked(_entry);
+                    host.NotifyItemDoubleClicked(_entry);
                     return;
                 }
-                _host.NotifyItemClicked(_entry, e);
+                e.Handled = true;
+                host.NotifyItemClicked(_entry, e);
             };
 
             MouseLeftButtonUp += (s, e) => { _mouseDown = false; };
 
             MouseRightButtonDown += (s, e) =>
             {
-                if (_entry == null || _host == null) return;
+                VirtualizedBrowserView host = ResolveHost();
+                if (_entry == null || host == null) return;
                 if (!_entry.IsSelected)
                 {
-                    _host.NotifyItemClicked(_entry, e);
+                    host.NotifyItemClicked(_entry, e);
                 }
             };
 
             MouseRightButtonUp += (s, e) =>
             {
-                if (_entry == null || _host == null) return;
-                ContextMenu cm = _host.CreateContextMenu(_entry);
+                VirtualizedBrowserView host = ResolveHost();
+                if (_entry == null || host == null) return;
+                ContextMenu cm = host.CreateContextMenu(_entry);
                 if (cm != null)
                 {
                     cm.PlacementTarget = this;
@@ -815,17 +946,49 @@ namespace CorelExplorer.UI
 
             MouseMove += (s, e) =>
             {
-                if (_mouseDown && e.LeftButton == MouseButtonState.Pressed && _entry != null && _host != null)
+                VirtualizedBrowserView host = ResolveHost();
+                if (_mouseDown && e.LeftButton == MouseButtonState.Pressed && _entry != null && host != null)
                 {
                     Point cur = e.GetPosition(null);
                     if (Math.Abs(cur.X - _dragStart.X) > SystemParameters.MinimumHorizontalDragDistance ||
                         Math.Abs(cur.Y - _dragStart.Y) > SystemParameters.MinimumVerticalDragDistance)
                     {
                         _mouseDown = false;
-                        _host.NotifyItemDragStarted(_entry);
+                        host.NotifyItemDragStarted(_entry);
                     }
                 }
             };
+        }
+
+        private VirtualizedBrowserView ResolveHost()
+        {
+            if (_host == null)
+            {
+                _host = VirtualizedBrowserView.FindHost(this);
+            }
+            return _host;
+        }
+
+        private void ApplyHistoryDirectoryUi(bool isHistory)
+        {
+            if (_entry == null) return;
+            if (isHistory && !string.IsNullOrEmpty(_entry.DirectoryPath))
+            {
+                _dirText.Text = _entry.DirectoryPath;
+                _dirText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _dirText.Visibility = Visibility.Collapsed;
+            }
+
+            _sizeText.Text = (isHistory && !string.IsNullOrEmpty(_entry.HistoryAction))
+                ? _entry.HistoryAction
+                : _entry.FormattedSize;
+
+            _dateText.Text = (isHistory && _entry.HistoryTimestamp.HasValue)
+                ? _entry.HistoryTimestamp.Value.ToString("dd/MM HH:mm")
+                : _entry.FormattedDate;
         }
 
         private void OnRowDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
@@ -836,7 +999,7 @@ namespace CorelExplorer.UI
             }
 
             _entry = e.NewValue as FileEntry;
-            _host = GetValue(VirtualizedBrowserView.BrowserHostProperty) as VirtualizedBrowserView;
+            _host = VirtualizedBrowserView.FindHost(this);
 
             if (_entry == null)
             {
@@ -855,26 +1018,9 @@ namespace CorelExplorer.UI
             _nameText.Foreground = _entry.ExistsOnDisk ? ThemeResources.TextPrimary : ThemeResources.DangerRed;
             ToolTip = _entry.FullPath;
 
-            if (isHistory && !string.IsNullOrEmpty(_entry.DirectoryPath))
-            {
-                _dirText.Text = _entry.DirectoryPath;
-                _dirText.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                _dirText.Visibility = Visibility.Collapsed;
-            }
-
             _pill.Background = ThemeResources.BrushFromHex(_entry.BadgeColorHex);
             _pillText.Text = _entry.BadgeText;
-
-            _sizeText.Text = (isHistory && !string.IsNullOrEmpty(_entry.HistoryAction))
-                ? _entry.HistoryAction
-                : _entry.FormattedSize;
-
-            _dateText.Text = (isHistory && _entry.HistoryTimestamp.HasValue)
-                ? _entry.HistoryTimestamp.Value.ToString("dd/MM HH:mm")
-                : _entry.FormattedDate;
+            ApplyHistoryDirectoryUi(isHistory);
 
             UpdateThumbnailDisplay();
             UpdateVisualState(IsMouseOver);

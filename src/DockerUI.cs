@@ -2916,6 +2916,16 @@ namespace CorelExplorer
                     throw new InvalidOperationException("VirtualizedBrowserView 5k bind took too long: " + sw.ElapsedMilliseconds + "ms");
                 }
 
+                // 5b. Regression test: detached DataTemplate rows must resolve BrowserHost & double-clicking folder navigates into it
+                FileEntry nestedFolderEntry = dirItems.First(e => e.IsDirectory);
+                ui._browserView.VerifyDetachedTemplateHostResolution(nestedFolderEntry);
+                ui.NavigateCurrentTab(subDir, true);
+                ui._browserView.NotifyItemDoubleClicked(nestedFolderEntry);
+                if (!string.Equals(StateStore.NormalizePath(ui.CurrentTab.CurrentPath), StateStore.NormalizePath(nestedDir), StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException("Double-click on folder entry did not navigate into folder.");
+                }
+
                 // 6. Verify thumbnail extraction & persistence
                 ui.AddFavoriteFolder(subDir, "Pasta Teste");
                 ui.OpenOrFocusHistoryTab();
