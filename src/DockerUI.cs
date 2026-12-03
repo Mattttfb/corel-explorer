@@ -41,6 +41,7 @@ namespace CorelExplorer
         private DispatcherTimer _zoomDebounceTimer;
         private bool _isEditingPath;
         private bool _suppressFilterComboEvents;
+        private bool _suppressSortComboEvents;
         private bool _isDisposed;
 
         // UI Elements
@@ -84,6 +85,11 @@ namespace CorelExplorer
         private QuickLookOverlay _quickLook;
 
         private VirtualizedBrowserView _browserView;
+        private Border _listHeaderBar;
+        private Button _hdrNameBtn;
+        private Button _hdrTypeBtn;
+        private Button _hdrSizeBtn;
+        private Button _hdrModifiedBtn;
         private Border _emptyOverlay;
         private TextBlock _emptyText;
         private TextBlock _statusCountText;
@@ -542,24 +548,23 @@ namespace CorelExplorer
             _sortCombo = new ComboBox
             {
                 Style = (Style)ThemeResources.DarkResources["DarkComboBoxStyle"],
-                Width = 74,
+                Width = 96,
                 Height = 24,
                 Margin = new Thickness(0, 0, 3, 0),
-                ToolTip = "Ordenar por"
+                ToolTip = "Ordenar arquivos e pastas por"
             };
             _sortCombo.Items.Add(new ComboBoxItem { Content = "Nome", Tag = "Name" });
-            _sortCombo.Items.Add(new ComboBoxItem { Content = "Data", Tag = "Modified" });
-            _sortCombo.Items.Add(new ComboBoxItem { Content = "Tam.", Tag = "Size" });
+            _sortCombo.Items.Add(new ComboBoxItem { Content = "Última modif.", Tag = "Modified" });
+            _sortCombo.Items.Add(new ComboBoxItem { Content = "Tamanho", Tag = "Size" });
             _sortCombo.Items.Add(new ComboBoxItem { Content = "Tipo", Tag = "Type" });
             SelectComboByTag(_sortCombo, _state.Preferences.SortBy);
             _sortCombo.SelectionChanged += (s, e) =>
             {
+                if (_suppressSortComboEvents) return;
                 ComboBoxItem sel = _sortCombo.SelectedItem as ComboBoxItem;
                 if (sel != null && sel.Tag is string sortKey)
                 {
-                    _state.Preferences.SortBy = sortKey;
-                    SaveState();
-                    ApplyFilterSortAndRenderAsync(false);
+                    SetSortBy(sortKey, sortKey == "Name" || sortKey == "Type");
                 }
             };
             right.Children.Add(_sortCombo);
@@ -701,12 +706,13 @@ namespace CorelExplorer
             _dateFilterCombo = new ComboBox
             {
                 Style = (Style)ThemeResources.DarkResources["DarkComboBoxStyle"],
-                Width = 100,
+                Width = 108,
                 Height = 22,
                 Margin = new Thickness(0, 0, 4, 0),
-                ToolTip = "Filtrar por data de modificação"
+                ToolTip = "Filtrar por última modificação (pastas e arquivos)"
             };
-            _dateFilterCombo.Items.Add(new ComboBoxItem { Content = "Qualquer data", Tag = "all" });
+            _dateFilterCombo.Items.Add(new ComboBoxItem { Content = "Última modif.", Tag = "all" });
+            _dateFilterCombo.Items.Add(new ComboBoxItem { Content = "Última hora", Tag = "1h" });
             _dateFilterCombo.Items.Add(new ComboBoxItem { Content = "Hoje", Tag = "today" });
             _dateFilterCombo.Items.Add(new ComboBoxItem { Content = "Ontem", Tag = "yesterday" });
             _dateFilterCombo.Items.Add(new ComboBoxItem { Content = "Últimos 7 dias", Tag = "7d" });
@@ -816,7 +822,15 @@ namespace CorelExplorer
             rightArea.RowDefinitions.Add(_previewRow);
 
             Grid browserHost = new Grid { Background = ThemeResources.BgCanvas };
+            browserHost.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            browserHost.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            _listHeaderBar = BuildListHeaderBar();
+            Grid.SetRow(_listHeaderBar, 0);
+            browserHost.Children.Add(_listHeaderBar);
+
             _browserView = new VirtualizedBrowserView(_thumbService);
+            Grid.SetRow(_browserView, 1);
             browserHost.Children.Add(_browserView);
 
             _emptyOverlay = new Border
@@ -835,6 +849,7 @@ namespace CorelExplorer
                 Margin = new Thickness(18)
             };
             _emptyOverlay.Child = _emptyText;
+            Grid.SetRow(_emptyOverlay, 1);
             browserHost.Children.Add(_emptyOverlay);
 
             Grid.SetRow(browserHost, 0);
@@ -869,6 +884,61 @@ namespace CorelExplorer
             workspace.Children.Add(rightArea);
 
             return workspace;
+        }
+
+        private Border BuildListHeaderBar()
+        {
+            Border bar = new Border
+            {
+                Background = ThemeResources.BgPanel,
+                BorderBrush = ThemeResources.BorderSubtle,
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                Padding = new Thickness(10, 3, 18, 3),
+                Visibility = Visibility.Collapsed
+            };
+
+            Grid cols = new Grid();
+            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(50) });
+            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(66) });
+            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(95) });
+
+            _hdrNameBtn = MakeListHeaderButton("Nome", "Name", HorizontalAlignment.Left, new Thickness(5, 0, 0, 0));
+            Grid.SetColumn(_hdrNameBtn, 1);
+            cols.Children.Add(_hdrNameBtn);
+
+            _hdrTypeBtn = MakeListHeaderButton("Tipo", "Type", HorizontalAlignment.Center, new Thickness(0));
+            Grid.SetColumn(_hdrTypeBtn, 2);
+            cols.Children.Add(_hdrTypeBtn);
+
+            _hdrSizeBtn = MakeListHeaderButton("Tam.", "Size", HorizontalAlignment.Right, new Thickness(0, 0, 8, 0));
+            Grid.SetColumn(_hdrSizeBtn, 3);
+            cols.Children.Add(_hdrSizeBtn);
+
+            _hdrModifiedBtn = MakeListHeaderButton("Última mod.", "Modified", HorizontalAlignment.Right, new Thickness(0));
+            Grid.SetColumn(_hdrModifiedBtn, 4);
+            cols.Children.Add(_hdrModifiedBtn);
+
+            bar.Child = cols;
+            return bar;
+        }
+
+        private Button MakeListHeaderButton(string label, string sortKey, HorizontalAlignment align, Thickness margin)
+        {
+            Button btn = new Button
+            {
+                Content = label,
+                Style = (Style)ThemeResources.DarkResources["FlatIconButtonStyle"],
+                FontSize = 10.5,
+                Foreground = ThemeResources.TextSecondary,
+                HorizontalAlignment = align,
+                Margin = margin,
+                Padding = new Thickness(4, 1, 4, 1),
+                ToolTip = "Ordenar por " + label
+            };
+            btn.Click += (s, e) => ToggleSortColumn(sortKey);
+            return btn;
         }
 
         private Border BuildStatusBar()
@@ -1443,6 +1513,7 @@ namespace CorelExplorer
             {
                 _suppressFilterComboEvents = false;
             }
+            UpdateViewButtonsVisual();
         }
 
         // ==================== NAVIGATION & BREADCRUMB ====================
@@ -2687,6 +2758,43 @@ namespace CorelExplorer
             _browserView.SetViewSettings(isGrid, _state.Preferences.ThumbnailSize);
         }
 
+        private void SetSortBy(string sortKey, bool ascending)
+        {
+            if (string.IsNullOrEmpty(sortKey)) return;
+            _state.Preferences.SortBy = sortKey;
+            _state.Preferences.SortAscending = ascending;
+
+            _suppressSortComboEvents = true;
+            try
+            {
+                SelectComboByTag(_sortCombo, sortKey);
+            }
+            finally
+            {
+                _suppressSortComboEvents = false;
+            }
+
+            UpdateViewButtonsVisual();
+            SaveState();
+            ApplyFilterSortAndRenderAsync(false);
+        }
+
+        public void ToggleSortColumn(string sortKey)
+        {
+            if (string.Equals(_state.Preferences.SortBy, sortKey, StringComparison.OrdinalIgnoreCase))
+            {
+                _state.Preferences.SortAscending = !_state.Preferences.SortAscending;
+                UpdateViewButtonsVisual();
+                SaveState();
+                ApplyFilterSortAndRenderAsync(false);
+                return;
+            }
+
+            bool defaultAsc = string.Equals(sortKey, "Name", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(sortKey, "Type", StringComparison.OrdinalIgnoreCase);
+            SetSortBy(sortKey, defaultAsc);
+        }
+
         private void UpdateViewButtonsVisual()
         {
             bool grid = _state.Preferences.IsGridView;
@@ -2696,8 +2804,44 @@ namespace CorelExplorer
             _zoomSlider.Opacity = grid ? 1.0 : 0.35;
 
             _btnSortDir.Content = _state.Preferences.SortAscending ? "↑" : "↓";
+            if (string.Equals(_state.Preferences.SortBy, "Modified", StringComparison.OrdinalIgnoreCase))
+            {
+                _btnSortDir.ToolTip = _state.Preferences.SortAscending
+                    ? "Mais antigos primeiro (clique para inverter)"
+                    : "Mais recentes primeiro (clique para inverter)";
+            }
+            else
+            {
+                _btnSortDir.ToolTip = "Inverter ordem";
+            }
+
             _btnPreviewToggle.Background = _state.Preferences.PreviewVisible ? ThemeResources.BgSelected : Brushes.Transparent;
             _btnSidebarToggle.Background = _state.Preferences.SidebarVisible ? ThemeResources.BgSelected : Brushes.Transparent;
+            UpdateListHeaderVisuals();
+        }
+
+        private void UpdateListHeaderVisuals()
+        {
+            if (_listHeaderBar == null) return;
+            bool isHist = CurrentTab != null && CurrentTab.IsHistoryView;
+            _listHeaderBar.Visibility = (!_state.Preferences.IsGridView && !isHist) ? Visibility.Visible : Visibility.Collapsed;
+
+            string activeSort = _state.Preferences.SortBy ?? "Name";
+            string arrow = _state.Preferences.SortAscending ? " ▲" : " ▼";
+
+            SetHeaderAppearance(_hdrNameBtn, "Nome", "Name", activeSort, arrow);
+            SetHeaderAppearance(_hdrTypeBtn, "Tipo", "Type", activeSort, arrow);
+            SetHeaderAppearance(_hdrSizeBtn, "Tam.", "Size", activeSort, arrow);
+            SetHeaderAppearance(_hdrModifiedBtn, "Última mod.", "Modified", activeSort, arrow);
+        }
+
+        private static void SetHeaderAppearance(Button btn, string label, string key, string activeSort, string arrow)
+        {
+            if (btn == null) return;
+            bool isActive = string.Equals(key, activeSort, StringComparison.OrdinalIgnoreCase);
+            btn.Content = isActive ? (label + arrow) : label;
+            btn.Foreground = isActive ? ThemeResources.AccentBlueHover : ThemeResources.TextSecondary;
+            btn.FontWeight = isActive ? FontWeights.SemiBold : FontWeights.Normal;
         }
 
         private void UpdateRecursiveButtonVisual()
@@ -2852,7 +2996,12 @@ namespace CorelExplorer
                     throw new InvalidOperationException("Win32 EnumerateDirectory expected 2 items, got " + dirItems.Count);
                 }
 
-                // 2. Test Date, Type & Size filters
+                // 2. Test Date ("1h", "today"), Type & Size filters
+                List<FileEntry> lastHourOnly = FileSystemService.FilterAndSort(dirItems, "all", "1h", null, null, "all", "", "Name", true);
+                if (lastHourOnly.Count != 2)
+                {
+                    throw new InvalidOperationException("Last 1h date filter expected 2 items.");
+                }
                 List<FileEntry> todayOnly = FileSystemService.FilterAndSort(dirItems, "all", "today", null, null, "all", "", "Name", true);
                 if (todayOnly.Count != 2)
                 {
@@ -2924,6 +3073,18 @@ namespace CorelExplorer
                 if (!string.Equals(StateStore.NormalizePath(ui.CurrentTab.CurrentPath), StateStore.NormalizePath(nestedDir), StringComparison.OrdinalIgnoreCase))
                 {
                     throw new InvalidOperationException("Double-click on folder entry did not navigate into folder.");
+                }
+
+                // 5c. Verify ToggleSortColumn("Modified") defaults to newest first (SortAscending == false), then flips
+                ui.ToggleSortColumn("Modified");
+                if (!string.Equals(ui._state.Preferences.SortBy, "Modified", StringComparison.OrdinalIgnoreCase) || ui._state.Preferences.SortAscending)
+                {
+                    throw new InvalidOperationException("ToggleSortColumn('Modified') did not default to newest first.");
+                }
+                ui.ToggleSortColumn("Modified");
+                if (!ui._state.Preferences.SortAscending)
+                {
+                    throw new InvalidOperationException("Second ToggleSortColumn('Modified') did not toggle SortAscending.");
                 }
 
                 // 6. Verify thumbnail extraction & persistence

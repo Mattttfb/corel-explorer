@@ -396,6 +396,8 @@ namespace CorelExplorer.Services
             // 2. Date filter (applies to both folders and files, just like Windows Explorer)
             if (!string.IsNullOrEmpty(dateFilterKey) && dateFilterKey != "all")
             {
+                DateTime now = DateTime.Now;
+                DateTime oneHourAgo = now.AddHours(-1);
                 DateTime today = DateTime.Today;
                 DateTime yesterday = today.AddDays(-1);
                 DateTime weekStart = today.AddDays(-6);
@@ -407,6 +409,8 @@ namespace CorelExplorer.Services
                     if (dt == DateTime.MinValue) return false;
                     switch (dateFilterKey)
                     {
+                        case "1h":
+                            return dt >= oneHourAgo;
                         case "today":
                             return dt.Date == today;
                         case "yesterday":
